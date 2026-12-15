@@ -408,6 +408,31 @@ class IntegrationTest extends WpHookExtractor_Testcase {
 		$this->assertStringNotContainsString( 'add_filter', implode( '', $sections ) );
 	}
 
+	public function test_ability_helpers_and_execution_example() {
+		$extractor = new WpAbilityExtractor();
+		$abilities = $extractor->extract_hooks_from_file( __DIR__ . '/fixtures/wp_ability_helpers.php' );
+		$this->assertSame( 'App URL.', $abilities['my-apps/add-app']['ability']['input_schema']['properties']['url']['description'] );
+		$documentation = $extractor->create_documentation_content( $abilities, 'https://example.com' );
+		$sections = $documentation['hooks']['my-apps/add-app'];
+		$this->assertSame( "# my-apps/add-app\n\n", $sections['headline'] );
+		$this->assertStringNotContainsString( 'self::', $sections['schemas'] );
+		$this->assertStringContainsString( "'description' => 'Returned URL.'", $sections['schemas'] );
+		$this->assertStringContainsString( "array(\n    'annotations' => array(\n        'readonly' => false,", $sections['metadata'] );
+		$this->assertStringContainsString( "wp_get_ability( 'my-apps/add-app' )", $sections['example'] );
+		$this->assertStringContainsString( "'name' => 'Example',\n        'url' => 'Example',", $sections['example'] );
+		$this->assertStringContainsString( '$ability->execute( $input )', $sections['example'] );
+		$this->assertStringContainsString( 'is_wp_error( $result )', $sections['example'] );
+
+		$abilities['my-apps/add-app']['examples'] = array(
+			array(
+				'title'   => 'Custom usage',
+				'content' => '```php\ncustom_example();\n```',
+			),
+		);
+		$documentation = $extractor->create_documentation_content( $abilities, 'https://example.com' );
+		$this->assertSame( "## Example\n\nCustom usage\n\n" . '```php\ncustom_example();\n```' . "\n\n", $documentation['hooks']['my-apps/add-app']['example'] );
+	}
+
 	public function test_wp_ability_documentation_filename_uses_slug() {
 		$file_path = __DIR__ . '/fixtures/wp_ability.php';
 		$extractor = new WpApiExtractor();

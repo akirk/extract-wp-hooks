@@ -95,12 +95,20 @@ class WpAbilityExtractor extends WpHookExtractor {
 	 * @return array Ability details.
 	 */
 	private function extract_ability_from_call( $tokens, $i ) {
-		$call = $this->extract_call_arguments( $tokens, $i );
+		$call = $this->extract_call_arguments( $tokens, $i, count( $tokens ) );
 		$name = isset( $call['args'][0] ) ? trim( $call['args'][0], '"\'' ) : '';
 		$args = isset( $call['args'][1] ) ? $this->parse_static_array_expression( $call['args'][1] ) : array(
 			'values' => array(),
 			'raw'    => array(),
 		);
+
+		$methods = $this->find_schema_methods( $tokens, $i );
+		foreach ( array( 'input_schema', 'output_schema', 'meta' ) as $key ) {
+			if ( isset( $args['raw'][ $key ] ) ) {
+				$args['raw'][ $key ] = $this->resolve_schema_expression( $args['raw'][ $key ], $methods );
+				$args['values'][ $key ] = $this->extract_static_value( $args['raw'][ $key ] );
+			}
+		}
 
 		$namespace = '';
 		$slug      = $name;
@@ -116,6 +124,93 @@ class WpAbilityExtractor extends WpHookExtractor {
 			'raw_args'  => $args['raw'],
 			'signature' => $call['signature'],
 		);
+	}
+
+	/**
+	 * Finds simple return-only methods in the class containing a registration.
+	 *
+	 * @param array $tokens File tokens.
+	 * @param int   $position Registration position.
+	 * @return array Method definitions.
+	 */
+	private function find_schema_methods( $tokens, $position ) {
+		$classes = array();
+		foreach ( $tokens as $i => $token ) {
+			if ( ! is_array( $token ) || T_CLASS !== $token[0] ) {
+				continue;
+			}
+			$start = $i;
+			while ( isset( $tokens[ $start ] ) && '{' !== $tokens[ $start ] ) {
+				++$start;
+			}
+			$depth = 1;
+			$body = '';
+			for ( $end = $start + 1; isset( $tokens[ $end ] ) && $depth; ++$end ) {
+				$part = $tokens[ $end ];
+				if ( '{' === $part ) {
+					++$depth;
+				} elseif ( '}' === $part ) {
+					--$depth;
+				}
+				if ( is_array( $part ) && in_array( $part[0], array( T_WHITESPACE, T_COMMENT, T_DOC_COMMENT ), true ) ) {
+					continue;
+				}
+				$body .= is_array( $part ) ? $part[1] : $part;
+			}
+			if ( $start < $position && $position < $end ) {
+				preg_match_all( '/function([a-zA-Z_][a-zA-Z0-9_]*)\(([^)]*)\)(?::[?\\a-zA-Z_]+)?\{return([^;]+);\}/s', $body, $matches, PREG_SET_ORDER );
+				foreach ( $matches as $match ) {
+					$classes[ strtolower( $match[1] ) ] = array( $match[2], $match[3] );
+				}
+			}
+		}
+		return $classes;
+	}
+
+	/**
+	 * Expands simple local schema helpers without executing source code.
+	 *
+	 * @param string $expression PHP expression.
+	 * @param array  $methods Local return-only methods.
+	 * @param array  $stack Methods already being expanded.
+	 * @return string Expanded expression.
+	 */
+	private function resolve_schema_expression( $expression, $methods, $stack = array() ) {
+		$tokens = token_get_all( '<?php ' . $expression );
+		$result = '';
+		$token_count = count( $tokens );
+		for ( $i = 1; $i < $token_count; ++$i ) { // phpcs:ignore Generic.CodeAnalysis.JumbledIncrementer.Found -- Skip tokens consumed by expanded helper calls.
+			$token = $tokens[ $i ];
+			if ( is_array( $token ) && 'self' === strtolower( $token[1] ) && isset( $tokens[ $i + 3 ] ) && T_DOUBLE_COLON === $tokens[ $i + 1 ][0] && '(' === $tokens[ $i + 3 ] ) {
+				$name = strtolower( $tokens[ $i + 2 ][1] );
+				if ( isset( $methods[ $name ] ) && ! in_array( $name, $stack, true ) ) {
+					$call = $this->extract_call_arguments( $tokens, $i + 2, count( $tokens ) );
+					list( $parameters, $body ) = $methods[ $name ];
+					$replacements = array();
+					foreach ( $this->split_top_level( $parameters, ',' ) as $j => $parameter ) {
+						$parts = explode( '=', $parameter, 2 );
+						$replacements[ trim( $parts[0] ) ] = isset( $call['args'][ $j ] ) && '' !== $call['args'][ $j ] ? $call['args'][ $j ] : ( $parts[1] ?? '' );
+					}
+					$body_tokens = token_get_all( '<?php ' . $body );
+					$body = '';
+					foreach ( array_slice( $body_tokens, 1 ) as $part ) {
+						$body .= is_array( $part ) ? ( T_VARIABLE === $part[0] ? ( $replacements[ $part[1] ] ?? $part[1] ) : $part[1] ) : $part;
+					}
+					$result .= $this->resolve_schema_expression( $body, $methods, array_merge( $stack, array( $name ) ) );
+					$depth = 0;
+					for ( $i += 3; $i < $token_count; ++$i ) {
+						if ( '(' === $tokens[ $i ] ) {
+							++$depth;
+						} elseif ( ')' === $tokens[ $i ] && 0 === --$depth ) {
+							break;
+						}
+					}
+					continue;
+				}
+			}
+			$result .= is_array( $token ) ? $token[1] : $token;
+		}
+		return $result;
 	}
 
 	/**
