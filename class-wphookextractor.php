@@ -382,6 +382,11 @@ class WpHookExtractor {
 
 		foreach ( $this->split_top_level( $body, ',' ) as $item ) {
 			$parts = $this->split_top_level( $item, '=>' );
+			if ( 1 === count( $parts ) ) {
+				$raw[] = trim( $item );
+				$values[] = $this->extract_static_value( $item );
+				continue;
+			}
 			if ( 2 !== count( $parts ) ) {
 				continue;
 			}
@@ -495,6 +500,20 @@ class WpHookExtractor {
 		}
 		if ( 'null' === $expression ) {
 			return null;
+		}
+		if ( is_numeric( $expression ) ) {
+			return 0 + $expression;
+		}
+		if ( preg_match( '/^array_merge\((.*)\)$/s', $expression, $matches ) ) {
+			$merged = array();
+			foreach ( $this->split_top_level( $matches[1], ',' ) as $argument ) {
+				$value = $this->extract_static_value( $argument );
+				if ( ! is_array( $value ) ) {
+					return $expression;
+				}
+				$merged = array_merge( $merged, $value );
+			}
+			return $merged;
 		}
 		if ( preg_match( '/^(array\(|\[)/', $expression ) ) {
 			return $this->parse_static_array_expression( $expression )['values'];
@@ -841,6 +860,8 @@ class WpHookExtractor {
 			$link_ext = $this->config['github_wiki'] ? '' : '.md';
 
 			if ( 'wp_register_ability' === $data['type'] ) {
+				$sections['headline'] = "# $hook\n\n";
+				$data['ability_name'] = $hook;
 				$index .= "- [`$hook`]($page_name$link_ext)";
 				if ( ! empty( $data['comment'] ) ) {
 					$index .= ' ' . strtok( $data['comment'], PHP_EOL );
@@ -1264,6 +1285,7 @@ class WpHookExtractor {
 			'ability'  => $this->create_ability_summary_section( $data ),
 			'schemas'  => $this->create_ability_schema_sections( $data ),
 			'metadata' => $this->create_ability_metadata_section( $data ),
+			'example'  => $this->create_ability_example( $data ),
 			'files'    => $this->create_files_section( $data, $github_blob_url, $link_ext ),
 		);
 	}
@@ -1347,10 +1369,117 @@ class WpHookExtractor {
 				continue;
 			}
 			$content .= '## ' . $title . PHP_EOL . PHP_EOL;
-			$content .= '```php' . PHP_EOL . $data['ability_raw'][ $key ] . PHP_EOL . '```' . PHP_EOL . PHP_EOL;
+			$content .= '```php' . PHP_EOL . $this->format_ability_expression( $data['ability_raw'][ $key ] ) . PHP_EOL . '```' . PHP_EOL . PHP_EOL;
 		}
 
 		return $content;
+	}
+
+	/**
+	 * Formats nested PHP expressions while retaining unresolved expressions.
+	 *
+	 * @param string $expression PHP expression.
+	 * @param int    $depth Indentation depth.
+	 * @return string Readable PHP.
+	 */
+	private function format_ability_expression( $expression, $depth = 0 ) {
+		$expression = trim( $expression );
+		$pair = $this->split_top_level( $expression, '=>' );
+		if ( 2 === count( $pair ) ) {
+			return $pair[0] . ' => ' . $this->format_ability_expression( $pair[1], $depth );
+		}
+		if ( preg_match( '/^(array|array_merge)\((.*)\)$/s', $expression, $match ) ) {
+			$open = $match[1] . '(';
+			$close = ')';
+			$body = $match[2];
+		} elseif ( '[' === substr( $expression, 0, 1 ) && ']' === substr( $expression, -1 ) ) {
+			$open = '[';
+			$close = ']';
+			$body = substr( $expression, 1, -1 );
+		} else {
+			return $expression;
+		}
+		$items = $this->split_top_level( $body, ',' );
+		if ( ! $items ) {
+			return $open . $close;
+		}
+		$output = $open . PHP_EOL;
+		foreach ( $items as $item ) {
+			$output .= str_repeat( '    ', $depth + 1 ) . $this->format_ability_expression( $item, $depth + 1 ) . ',' . PHP_EOL;
+		}
+		return $output . str_repeat( '    ', $depth ) . $close;
+	}
+
+	/**
+	 * Creates a documented example or an automatic execution example.
+	 *
+	 * @param array $data Ability details.
+	 * @return string Markdown example.
+	 */
+	private function create_ability_example( $data ) {
+		if ( ! empty( $data['examples'] ) ) {
+			$content = '';
+			foreach ( $data['examples'] as $example ) {
+				$content .= "## Example\n\n";
+				if ( ! empty( $example['title'] ) ) {
+					$content .= $example['title'] . "\n\n";
+				}
+				$content .= $example['content'] . "\n\n";
+			}
+			return $content;
+		}
+		$name = var_export( $data['ability_name'], true ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_var_export -- Serialize a PHP literal for the generated example.
+		$code = '$ability = wp_get_ability( ' . $name . " );\n\nif ( \$ability ) {\n";
+		$schema = $data['ability']['input_schema'] ?? null;
+		if ( is_array( $schema ) ) {
+			$input = $this->ability_example_value( $schema );
+			$code .= '    $input = ' . $this->format_ability_expression( $input, 1 ) . ";\n";
+			$code .= '    $result = $ability->execute( $input );' . "\n";
+		} elseif ( null === $schema ) {
+			$code .= '    $result = $ability->execute();' . "\n";
+		} else {
+			$code .= "    // Supply input matching the input schema.\n" . '    $result = $ability->execute( $input );' . "\n";
+		}
+		$code .= "\n    if ( is_wp_error( \$result ) ) {\n        // Handle the error.\n    } else {\n        // Use the result.\n    }\n}";
+		return "## Auto-generated Example\n\n```php\n" . $code . "\n```\n\n";
+	}
+
+	/**
+	 * Builds illustrative input from declared schema values and types.
+	 *
+	 * @param array $schema Input schema.
+	 * @return string PHP example value.
+	 */
+	private function ability_example_value( $schema ) {
+		foreach ( array( 'examples', 'enum' ) as $key ) {
+			if ( ! empty( $schema[ $key ] ) && is_array( $schema[ $key ] ) ) {
+				return var_export( reset( $schema[ $key ] ), true ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_var_export -- Serialize a PHP literal for the generated example.
+			}
+		}
+		if ( array_key_exists( 'default', $schema ) ) {
+			return var_export( $schema['default'], true ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_var_export -- Serialize a PHP literal for the generated example.
+		}
+		switch ( $schema['type'] ?? 'object' ) {
+			case 'object':
+				$properties = array();
+				foreach ( is_array( $schema['properties'] ?? null ) ? $schema['properties'] : array() as $name => $property ) {
+					if ( is_array( $property ) && in_array( $name, $schema['required'] ?? array(), true ) ) {
+						$properties[] = var_export( $name, true ) . ' => ' . $this->ability_example_value( $property ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_var_export -- Serialize a PHP literal for the generated example.
+					}
+				}
+				return $properties ? 'array(' . implode( ',', $properties ) . ')' : '(object) array()';
+			case 'array':
+				return 'array(' . $this->ability_example_value( $schema['items'] ?? array( 'type' => 'string' ) ) . ')';
+			case 'boolean':
+				return 'true';
+			case 'integer':
+			case 'number':
+				return (string) max( 1, $schema['minimum'] ?? 1 );
+			case 'null':
+				return 'null';
+			default:
+				return var_export( str_repeat( 'Example', max( 1, ceil( ( $schema['minLength'] ?? 1 ) / 7 ) ) ), true ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_var_export -- Serialize a PHP literal for the generated example.
+		}
 	}
 
 	/**
@@ -1364,7 +1493,7 @@ class WpHookExtractor {
 			return '';
 		}
 
-		return '## Metadata' . PHP_EOL . PHP_EOL . '```php' . PHP_EOL . $data['ability_raw']['meta'] . PHP_EOL . '```' . PHP_EOL . PHP_EOL;
+		return '## Metadata' . PHP_EOL . PHP_EOL . '```php' . PHP_EOL . $this->format_ability_expression( $data['ability_raw']['meta'] ) . PHP_EOL . '```' . PHP_EOL . PHP_EOL;
 	}
 
 	/**
