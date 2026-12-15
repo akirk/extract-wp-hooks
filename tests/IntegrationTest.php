@@ -418,6 +418,18 @@ class IntegrationTest extends WpHookExtractor_Testcase {
 		$this->assertStringNotContainsString( 'self::', $sections['schemas'] );
 		$this->assertStringContainsString( "'description' => 'Returned URL.'", $sections['schemas'] );
 		$this->assertStringContainsString( "array(\n    'annotations' => array(\n        'readonly' => false,", $sections['metadata'] );
+		$this->assertStringContainsString( '| name | string | Yes |  |  |', $sections['schemas'] );
+		$this->assertStringContainsString( '| url | string | Yes | App URL. |  |', $sections['schemas'] );
+		$this->assertStringContainsString( '| url | string | No | Returned URL. |  |', $sections['schemas'] );
+		$this->assertStringContainsString( '<summary>Schema definition</summary>', $sections['schemas'] );
+		$this->assertStringContainsString( '**Read-only:** No', $sections['metadata'] );
+		$this->assertStringContainsString( '**REST API availability:** Yes', $sections['metadata'] );
+		$this->assertStringContainsString( '### apps: List item', $sections['schemas'] );
+		$this->assertStringContainsString( '### apps: List item: Additional field value', $sections['schemas'] );
+		$this->assertStringContainsString( 'Allowed values: ["a","b"]', $sections['schemas'] );
+		$this->assertStringContainsString( 'Additional fields are not allowed.', $sections['schemas'] );
+		$this->assertStringContainsString( '**Instructions:** Use one icon &#124; value.', $sections['metadata'] );
+		$this->assertStringContainsString( '**Annotation: custom_hint:** Keep me', $sections['metadata'] );
 		$this->assertStringContainsString( "wp_get_ability( 'my-apps/add-app' )", $sections['example'] );
 		$this->assertStringContainsString( "'name' => 'Example',\n        'url' => 'Example',", $sections['example'] );
 		$this->assertStringContainsString( '$ability->execute( $input )', $sections['example'] );

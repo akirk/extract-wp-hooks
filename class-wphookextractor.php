@@ -1369,10 +1369,140 @@ class WpHookExtractor {
 				continue;
 			}
 			$content .= '## ' . $title . PHP_EOL . PHP_EOL;
-			$content .= '```php' . PHP_EOL . $this->format_ability_expression( $data['ability_raw'][ $key ] ) . PHP_EOL . '```' . PHP_EOL . PHP_EOL;
+			$schema = $data['ability'][ $key ] ?? null;
+			$content .= is_array( $schema ) ? $this->render_ability_schema( $schema ) : "See the schema definition for this dynamically defined format.\n\n";
+			$content .= $this->ability_definition_details( 'Schema definition', $data['ability_raw'][ $key ] );
 		}
 
 		return $content;
+	}
+
+	/**
+	 * Escapes text used inside a Markdown table cell.
+	 *
+	 * @param mixed $value Cell value.
+	 * @return string Escaped text.
+	 */
+	private function ability_table_value( $value ) {
+		if ( ! is_string( $value ) ) {
+			$value = json_encode( $value, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE ); // phpcs:ignore WordPress.WP.AlternativeFunctions.json_encode_json_encode -- Standalone tool without WordPress.
+		}
+		return str_replace( array( '|', "\r", "\n", '`', '<', '>' ), array( '&#124;', '', '<br>', '&#96;', '&lt;', '&gt;' ), $value );
+	}
+
+	/**
+	 * Keeps the full PHP definition available for reference.
+	 *
+	 * @param string $title Disclosure title.
+	 * @param string $expression PHP expression.
+	 * @return string Markdown disclosure.
+	 */
+	private function ability_definition_details( $title, $expression ) {
+		return '<details>' . PHP_EOL . '<summary>' . $title . '</summary>' . PHP_EOL . PHP_EOL
+			. '```php' . PHP_EOL . $this->format_ability_expression( $expression ) . PHP_EOL . '```' . PHP_EOL . PHP_EOL . '</details>' . PHP_EOL . PHP_EOL;
+	}
+
+	/**
+	 * Describes a schema as fields, constraints, and nested formats.
+	 *
+	 * @param array  $schema Schema definition.
+	 * @param string $path Nested field path.
+	 * @param int    $depth Nesting depth.
+	 * @return string Human-readable Markdown.
+	 */
+	private function render_ability_schema( $schema, $path = '', $depth = 0 ) {
+		if ( $depth > 20 ) {
+			return "See the schema definition for further nesting.\n\n";
+		}
+		$content = '';
+		if ( '' !== $path ) {
+			$content .= '### ' . $this->ability_table_value( $path ) . PHP_EOL . PHP_EOL;
+		}
+		if ( isset( $schema['type'] ) ) {
+			$content .= '**Type:** ' . $this->ability_table_value( $schema['type'] ) . PHP_EOL . PHP_EOL;
+		}
+		if ( isset( $schema['description'] ) ) {
+			$content .= $this->ability_table_value( $schema['description'] ) . PHP_EOL . PHP_EOL;
+		}
+		$constraints = $this->ability_schema_constraints( $schema );
+		if ( $constraints ) {
+			$content .= $constraints . PHP_EOL . PHP_EOL;
+		}
+		if ( array_key_exists( 'additionalProperties', $schema ) && false === $schema['additionalProperties'] ) {
+			$content .= "Additional fields are not allowed.\n\n";
+		}
+		if ( array_diff( array_keys( $schema ), array( 'type', 'description', 'properties', 'required', 'items', 'additionalProperties', 'enum', 'const', 'default', 'examples', 'format', 'minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMaximum', 'multipleOf', 'minLength', 'maxLength', 'pattern', 'minItems', 'maxItems', 'uniqueItems', 'minProperties', 'maxProperties', 'title' ) ) ) {
+			$content .= "Further schema rules are available in the schema definition.\n\n";
+		}
+		$properties = $schema['properties'] ?? array();
+		if ( is_array( $properties ) && $properties ) {
+			$content .= "| Field | Type | Required | Description | Constraints |\n| --- | --- | --- | --- | --- |\n";
+			foreach ( $properties as $name => $property ) {
+				$property = is_array( $property ) ? $property : array();
+				$required = is_array( $schema['required'] ?? null ) && in_array( $name, $schema['required'], true );
+				$content .= '| ' . $this->ability_table_value( $name ) . ' | ' . $this->ability_table_value( $property['type'] ?? 'See definition' ) . ' | ' . ( $required ? 'Yes' : 'No' ) . ' | ' . $this->ability_table_value( $property['description'] ?? '' ) . ' | ' . $this->ability_schema_constraints( $property ) . " |\n";
+			}
+			$content .= PHP_EOL;
+			foreach ( $properties as $name => $property ) {
+				if ( is_array( $property ) && ( isset( $property['properties'] ) || isset( $property['items'] ) || is_array( $property['additionalProperties'] ?? null ) ) ) {
+					$content .= $this->render_ability_schema( $property, '' === $path ? $name : $path . '.' . $name, $depth + 1 );
+				}
+			}
+		} elseif ( ! is_array( $properties ) ) {
+			$content .= "Fields are defined dynamically; see the schema definition.\n\n";
+		}
+		foreach ( array(
+			'items'                => 'List item',
+			'additionalProperties' => 'Additional field value',
+		) as $key => $label ) {
+			if ( is_array( $schema[ $key ] ?? null ) ) {
+				$content .= $this->render_ability_schema( $schema[ $key ], ( $path ? $path . ': ' : '' ) . $label, $depth + 1 );
+			}
+		}
+
+		return $content ? $content : "See the schema definition for the accepted format.\n\n";
+	}
+
+	/**
+	 * Describes common JSON Schema constraints.
+	 *
+	 * @param array $schema Schema definition.
+	 * @return string Readable constraints.
+	 */
+	private function ability_schema_constraints( $schema ) {
+		$labels = array(
+			'enum'             => 'Allowed values',
+			'const'            => 'Value',
+			'default'          => 'Default',
+			'examples'         => 'Examples',
+			'format'           => 'Format',
+			'minimum'          => 'Minimum',
+			'maximum'          => 'Maximum',
+			'exclusiveMinimum' => 'Greater than',
+			'exclusiveMaximum' => 'Less than',
+			'multipleOf'       => 'Multiple of',
+			'minLength'        => 'Minimum length',
+			'maxLength'        => 'Maximum length',
+			'pattern'          => 'Pattern',
+			'minItems'         => 'Minimum items',
+			'maxItems'         => 'Maximum items',
+			'uniqueItems'      => 'Unique items',
+			'minProperties'    => 'Minimum fields',
+			'maxProperties'    => 'Maximum fields',
+		);
+		$parts = array();
+		foreach ( $labels as $key => $label ) {
+			if ( array_key_exists( $key, $schema ) ) {
+				$parts[] = $label . ': ' . $this->ability_table_value( $schema[ $key ] );
+			}
+		}
+		foreach ( array( '$ref', 'allOf', 'anyOf', 'oneOf', 'not', 'if', 'then', 'else', 'dependentRequired' ) as $key ) {
+			if ( array_key_exists( $key, $schema ) ) {
+				$parts[] = 'Further rules: see schema definition';
+				break;
+			}
+		}
+		return implode( '; ', $parts );
 	}
 
 	/**
@@ -1493,7 +1623,28 @@ class WpHookExtractor {
 			return '';
 		}
 
-		return '## Metadata' . PHP_EOL . PHP_EOL . '```php' . PHP_EOL . $this->format_ability_expression( $data['ability_raw']['meta'] ) . PHP_EOL . '```' . PHP_EOL . PHP_EOL;
+		$content = "## Metadata\n\n";
+		$meta = $data['ability']['meta'] ?? null;
+		if ( is_array( $meta ) ) {
+			$labels = array(
+				'show_in_rest' => 'REST API availability',
+				'readonly'     => 'Read-only',
+				'destructive'  => 'Destructive',
+				'idempotent'   => 'Idempotent',
+				'instructions' => 'Instructions',
+			);
+			foreach ( $meta as $key => $value ) {
+				$entries = 'annotations' === $key && is_array( $value ) ? $value : array( $key => $value );
+				foreach ( $entries as $name => $entry ) {
+					$label = $labels[ $name ] ?? ( 'annotations' === $key ? 'Annotation: ' . $name : $name );
+					$display = is_bool( $entry ) ? ( $entry ? 'Yes' : 'No' ) : $this->ability_table_value( $entry );
+					$content .= '**' . $this->ability_table_value( $label ) . ':** ' . $display . PHP_EOL . PHP_EOL;
+				}
+			}
+		} else {
+			$content .= "Metadata is defined dynamically; see the metadata definition.\n\n";
+		}
+		return $content . $this->ability_definition_details( 'Metadata definition', $data['ability_raw']['meta'] );
 	}
 
 	/**
